@@ -3,11 +3,15 @@ import 'dart:math' as math;
 import '../database/database.dart';
 import '../l10n/language.dart';
 
-/// Day of the month the salary normally lands on. Used as the fallback cycle
-/// start when no salary SMS is found for a month.
+/// Day of the month assumed for payday when there is no salary history yet.
+/// Once salary SMS are found, the pay day is learned from them instead (see
+/// [payDayFrom]).
 const defaultPayDay = 15;
 
-/// How many days before or after [defaultPayDay] a salary may land and still
+/// How many of the most recent salaries [payDayFrom] looks at.
+const payDayHistory = 6;
+
+/// How many days before or after the pay day a salary may land and still
 /// start that month's cycle (weekends, holidays, the 15th/16th drift).
 const payDayTolerance = 3;
 
@@ -19,6 +23,21 @@ bool isSalary(Transaction t) =>
     t.isCredit &&
     (_salaryWords.hasMatch(t.rawMessage) ||
         _salaryWords.hasMatch(t.description));
+
+/// The day of the month the salary usually lands on, learned from
+/// [salaryDates]: the median day across the last [payDayHistory] salaries, so
+/// one early or late month doesn't move it. Falls back to [defaultPayDay] when
+/// there are no salaries yet.
+int payDayFrom(Iterable<DateTime> salaryDates) {
+  final recent = salaryDates.toList()..sort();
+  if (recent.isEmpty) return defaultPayDay;
+  final days = recent
+      .skip(math.max(0, recent.length - payDayHistory))
+      .map((d) => d.day)
+      .toList()
+    ..sort();
+  return days[days.length ~/ 2];
+}
 
 /// One budgeting "month": from one payday up to (not including) the next.
 class PayCycle {
@@ -58,7 +77,9 @@ class PayCycle {
 
 /// Splits time into salary-to-salary cycles.
 ///
-/// Each calendar month has a pay window of [payDay] ± [tolerance] days. The
+/// Each calendar month has a pay window of [payDay] ± [tolerance] days, where
+/// [payDay] is learned from the salary history unless given (see
+/// [payDayFrom]). The
 /// cycle for that month starts on the day the salary SMS arrived inside the
 /// window. If there is none:
 ///   * while the window is still open (salary not here yet), the new cycle
@@ -67,16 +88,19 @@ class PayCycle {
 class PayCycles {
   PayCycles(
     Iterable<DateTime> salaryDates, {
-    this.payDay = defaultPayDay,
-    this.tolerance = payDayTolerance,
+    int? payDay,
+    int tolerance = payDayTolerance,
     DateTime? now,
-  })  : now = now ?? DateTime.now(),
-        _salary = salaryDates.map(_dayOf).toList()..sort();
+  }) : this._(salaryDates.map(_dayOf).toList()..sort(), payDay, tolerance,
+            now ?? DateTime.now());
+
+  PayCycles._(this._salary, int? payDay, this.tolerance, this.now)
+      : payDay = payDay ?? payDayFrom(_salary);
 
   /// Cycles built from the salary credits among [txns].
   factory PayCycles.fromTransactions(
     List<Transaction> txns, {
-    int payDay = defaultPayDay,
+    int? payDay,
     int tolerance = payDayTolerance,
     DateTime? now,
   }) =>
